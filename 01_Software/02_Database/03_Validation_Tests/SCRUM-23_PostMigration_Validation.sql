@@ -5,7 +5,7 @@ PRINT '==================================================';
 PRINT 'POST-MIGRATION VERIFICATION DIAGNOSTIC';
 PRINT '==================================================';
 
--- 1. Verify PowerReading Columns: PowerWatts, EnergyWh, ActualDurationSeconds, PowerScope, TelemetrySource
+-- 1. Verify PowerReading Columns: PowerWatts, EnergyWh, ActualDurationSeconds, PowerScope, TelemetrySource, ModelVersion (nullable), Quality
 SELECT
     c.name AS ColName,
     t.name AS TypName,
@@ -15,7 +15,7 @@ SELECT
 FROM sys.columns c
 JOIN sys.types t ON c.user_type_id = t.user_type_id
 WHERE c.object_id = OBJECT_ID(N'dbo.PowerReading')
-  AND c.name IN ('PowerWatts', 'EnergyWh', 'ActualDurationSeconds', 'PowerScope', 'TelemetrySource', 'Quality');
+  AND c.name IN ('PowerWatts', 'EnergyWh', 'ActualDurationSeconds', 'PowerScope', 'TelemetrySource', 'ModelVersion', 'Quality');
 
 -- 2. Verify Composite Unique Constraint UQ_PowerReading_CycleScope
 SELECT

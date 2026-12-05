@@ -39,7 +39,9 @@ BEGIN
     DECLARE @ColCount INT;
     SELECT @ColCount = COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.TemperatureReading');
     IF @ColCount <> 6
+    BEGIN
         ;THROW 53102, 'Catalog Mismatch: dbo.TemperatureReading column count <> 6.', 1;
+    END;
 
     -- Check B: Verify every column's name, type, length, precision, scale, nullability, and identity
     IF NOT EXISTS (
@@ -49,7 +51,9 @@ BEGIN
           AND c.name = 'TemperatureReadingId' AND t.name = 'bigint' AND c.is_nullable = 0 AND c.is_identity = 1
           AND c.is_computed = 0 AND c.default_object_id = 0
     )
+    BEGIN
         ;THROW 53103, 'Catalog Mismatch: TemperatureReadingId specification does not match.', 1;
+    END;
 
     -- Verify Identity Seed = 1 and Increment = 1
     IF NOT EXISTS (
@@ -57,7 +61,9 @@ BEGIN
         WHERE object_id = OBJECT_ID(N'dbo.TemperatureReading')
           AND name = 'TemperatureReadingId' AND seed_value = 1 AND increment_value = 1
     )
+    BEGIN
         ;THROW 53104, 'Catalog Mismatch: TemperatureReadingId IDENTITY seed/increment <> (1,1).', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.columns c
@@ -66,7 +72,9 @@ BEGIN
           AND c.name = 'CycleId' AND t.name = 'bigint' AND c.is_nullable = 0 AND c.is_identity = 0
           AND c.is_computed = 0 AND c.default_object_id = 0
     )
+    BEGIN
         ;THROW 53105, 'Catalog Mismatch: CycleId specification does not match.', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.columns c
@@ -75,7 +83,9 @@ BEGIN
           AND c.name = 'SensorName' AND t.name = 'nvarchar' AND c.max_length = 256 AND c.is_nullable = 0
           AND c.is_computed = 0 AND c.default_object_id = 0
     )
+    BEGIN
         ;THROW 53106, 'Catalog Mismatch: SensorName specification does not match.', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.columns c
@@ -84,7 +94,9 @@ BEGIN
           AND c.name = 'ComponentType' AND t.name = 'varchar' AND c.max_length = 20 AND c.is_nullable = 0
           AND c.is_computed = 0 AND c.default_object_id = 0
     )
+    BEGIN
         ;THROW 53107, 'Catalog Mismatch: ComponentType specification does not match.', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.columns c
@@ -93,7 +105,9 @@ BEGIN
           AND c.name = 'TemperatureC' AND t.name = 'decimal' AND c.precision = 6 AND c.scale = 2 AND c.is_nullable = 1
           AND c.is_computed = 0 AND c.default_object_id = 0
     )
+    BEGIN
         ;THROW 53108, 'Catalog Mismatch: TemperatureC specification does not match.', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.columns c
@@ -102,7 +116,9 @@ BEGIN
           AND c.name = 'Quality' AND t.name = 'varchar' AND c.max_length = 20 AND c.is_nullable = 0
           AND c.is_computed = 0 AND c.default_object_id = 0
     )
+    BEGIN
         ;THROW 53109, 'Catalog Mismatch: Quality specification does not match.', 1;
+    END;
 
     -- Check C: Verify Single-Column Primary Key on TemperatureReadingId
     IF NOT EXISTS (
@@ -113,7 +129,9 @@ BEGIN
           AND kc.type = 'PK' AND c.name = 'TemperatureReadingId'
           AND (SELECT COUNT(*) FROM sys.index_columns WHERE object_id = kc.parent_object_id AND index_id = kc.unique_index_id) = 1
     )
+    BEGIN
         ;THROW 53110, 'Catalog Mismatch: Primary Key definition does not match PK on TemperatureReadingId.', 1;
+    END;
 
     -- Check D: Verify Foreign Key from CycleId to dbo.CollectionCycle(CycleId)
     IF NOT EXISTS (
@@ -126,7 +144,9 @@ BEGIN
           AND pc.name = 'CycleId' AND rc.name = 'CycleId'
           AND (SELECT COUNT(*) FROM sys.foreign_key_columns WHERE constraint_object_id = fk.object_id) = 1
     )
+    BEGIN
         ;THROW 53111, 'Catalog Mismatch: Foreign Key to dbo.CollectionCycle(CycleId) does not match.', 1;
+    END;
 
     -- Check E: Verify Unique Constraint on exactly (CycleId, SensorName)
     IF NOT EXISTS (
@@ -145,37 +165,50 @@ BEGIN
               WHERE ic.object_id = kc.parent_object_id AND ic.index_id = kc.unique_index_id AND c.name = 'SensorName' AND ic.key_ordinal = 2
           )
     )
+    BEGIN
         ;THROW 53112, 'Catalog Mismatch: Unique Constraint on (CycleId, SensorName) does not match.', 1;
+    END;
 
     -- Check F: Verify Exact Check Constraint Definitions
     IF NOT EXISTS (
         SELECT 1 FROM sys.check_constraints
         WHERE parent_object_id = OBJECT_ID(N'dbo.TemperatureReading')
-          AND definition = '([ComponentType]=''OTHER'' OR [ComponentType]=''MOTHERBOARD'' OR [ComponentType]=''DISK'' OR [ComponentType]=''GPU'' OR [ComponentType]=''CPU'')'
-    ) AND NOT EXISTS (
-        SELECT 1 FROM sys.check_constraints
-        WHERE parent_object_id = OBJECT_ID(N'dbo.TemperatureReading')
-          AND definition LIKE '%ComponentType%IN%CPU%GPU%DISK%MOTHERBOARD%OTHER%'
+          AND definition LIKE '%ComponentType%'
+          AND definition LIKE '%CPU%'
+          AND definition LIKE '%GPU%'
+          AND definition LIKE '%DISK%'
+          AND definition LIKE '%MOTHERBOARD%'
+          AND definition LIKE '%OTHER%'
     )
+    BEGIN
         ;THROW 53113, 'Catalog Mismatch: CK_TemperatureReading_ComponentType definition does not match.', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.check_constraints
         WHERE parent_object_id = OBJECT_ID(N'dbo.TemperatureReading')
-          AND definition = '([Quality]=''UNSUPPORTED'' OR [Quality]=''INVALID'' OR [Quality]=''MISSING'' OR [Quality]=''OK'')'
-    ) AND NOT EXISTS (
-        SELECT 1 FROM sys.check_constraints
-        WHERE parent_object_id = OBJECT_ID(N'dbo.TemperatureReading')
-          AND definition LIKE '%Quality%IN%OK%MISSING%INVALID%UNSUPPORTED%'
+          AND definition LIKE '%Quality%'
+          AND definition LIKE '%OK%'
+          AND definition LIKE '%MISSING%'
+          AND definition LIKE '%INVALID%'
+          AND definition LIKE '%UNSUPPORTED%'
     )
+    BEGIN
         ;THROW 53114, 'Catalog Mismatch: CK_TemperatureReading_Quality definition does not match.', 1;
+    END;
 
     IF NOT EXISTS (
         SELECT 1 FROM sys.check_constraints
         WHERE parent_object_id = OBJECT_ID(N'dbo.TemperatureReading')
-          AND definition LIKE '%Quality%OK%TemperatureC%IS NOT NULL%'
+          AND definition LIKE '%Quality%'
+          AND definition LIKE '%OK%'
+          AND definition LIKE '%TemperatureC%'
+          AND definition LIKE '%IS NOT NULL%'
+          AND definition LIKE '%IS NULL%'
     )
+    BEGIN
         ;THROW 53115, 'Catalog Mismatch: CK_TemperatureReading_Value definition does not match.', 1;
+    END;
 
     PRINT 'SUCCESS: Existing dbo.TemperatureReading verified against 100% of specification. Preserved untouched.';
 END

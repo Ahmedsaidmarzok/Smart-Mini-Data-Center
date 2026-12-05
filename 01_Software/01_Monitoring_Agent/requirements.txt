@@ -1,0 +1,8 @@
+# Smart Mini Data Center — Monitoring Agent Runtime Dependencies
+# Pre-installed on offline app-server (Ubuntu Server 26.04.1 LTS, Python 3.14.4):
+#   pyodbc==5.3.0, psutil==7.1.0, requests==2.32.5, python-dotenv
+# Do NOT run online `pip install` on app-server (no internet access).
+pyodbc==5.3.0
+psutil==7.1.0
+requests==2.32.5
+python-dotenv>=1.0.0

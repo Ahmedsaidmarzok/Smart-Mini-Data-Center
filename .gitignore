@@ -1,4 +1,4 @@
-﻿# Python
+# Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -42,3 +42,13 @@ desktop.ini
 build/
 dist/
 *.egg-info/
+
+# Visual Studio / Node / Local databases
+.vs/
+node_modules/
+*.sqlite
+*.db
+*.slnx
+
+# Generated deployment bundles (rebuilt via 06_Deployment/build_usb_bundle.py)
+06_Deployment/SmartMiniDataCenter_Agent_USB/

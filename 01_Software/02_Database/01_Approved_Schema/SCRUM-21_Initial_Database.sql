@@ -454,26 +454,40 @@ IF NOT EXISTS
       AND name = N'IX_PowerReading_HostCycle'
 )
 BEGIN
-    CREATE INDEX IX_PowerReading_HostCycle
-        ON dbo.PowerReading(HostId, CycleId)
-        INCLUDE
-        (
-            EstimatedPowerWatts,
-            EstimatedEnergyWh
-        );
+    IF COL_LENGTH(N'dbo.PowerReading', N'EstimatedPowerWatts') IS NOT NULL
+    BEGIN
+        EXEC sp_executesql N'
+            CREATE INDEX IX_PowerReading_HostCycle
+                ON dbo.PowerReading(HostId, CycleId)
+                INCLUDE (EstimatedPowerWatts, EstimatedEnergyWh);
+        ';
+    END
+    ELSE IF COL_LENGTH(N'dbo.PowerReading', N'PowerWatts') IS NOT NULL
+    BEGIN
+        EXEC sp_executesql N'
+            CREATE INDEX IX_PowerReading_HostCycle
+                ON dbo.PowerReading(HostId, CycleId)
+                INCLUDE (PowerWatts, EnergyWh);
+        ';
+    END;
 END;
 GO
 
 
 /* =========================================================
    HOST SEED DATA
+   Aligns with Proxmox VE 9.2.2 node 'pve' and VMs 100/101/102:
+     - pve             (Physical, 192.168.10.250)
+     - Monitor-server  (VM 100, Ubuntu Desktop)
+     - app-server      (VM 101, Ubuntu Server 26.04.1 LTS, 192.168.10.101)
+     - db-server       (VM 102, Ubuntu Server, 192.168.10.104)
    ========================================================= */
 
 IF NOT EXISTS
 (
     SELECT 1
     FROM dbo.Host
-    WHERE HostName = N'physical-host-01'
+    WHERE HostName = N'pve'
 )
 BEGIN
     INSERT INTO dbo.Host
@@ -488,13 +502,13 @@ BEGIN
     )
     VALUES
     (
-        N'physical-host-01',
+        N'pve',
         'Physical',
-        N'Windows Server',
-        N'Example CPU',
+        N'Proxmox VE 9.2.2',
+        N'Proxmox Physical Host CPU',
         8,
         32.000,
-        '192.168.10.10'
+        '192.168.10.250'
     );
 END;
 GO
@@ -504,26 +518,26 @@ DECLARE @PhysicalHostId int =
 (
     SELECT HostId
     FROM dbo.Host
-    WHERE HostName = N'physical-host-01'
+    WHERE HostName = N'pve'
 );
 
 IF EXISTS
 (
     SELECT 1
     FROM dbo.Host
-    WHERE HostName = N'physical-host-01'
+    WHERE HostName = N'pve'
       AND HostType <> 'Physical'
 )
 BEGIN
     THROW 51004,
-          'Seed host name exists but is not Physical.',
+          'Seed host name pve exists but is not Physical.',
           1;
 END;
 
 
 IF NOT EXISTS
 (
-    SELECT 1 FROM dbo.Host WHERE HostName = N'vm-01'
+    SELECT 1 FROM dbo.Host WHERE HostName = N'Monitor-server'
 )
 BEGIN
     INSERT INTO dbo.Host
@@ -533,23 +547,25 @@ BEGIN
         ParentHostId,
         OperatingSystem,
         CPUCoreCount,
-        TotalRAMGB
+        TotalRAMGB,
+        IPAddress
     )
     VALUES
     (
-        N'vm-01',
+        N'Monitor-server',
         'VM',
         @PhysicalHostId,
-        N'Windows',
+        N'Ubuntu Desktop',
         2,
-        4.000
+        4.000,
+        NULL
     );
 END;
 
 
 IF NOT EXISTS
 (
-    SELECT 1 FROM dbo.Host WHERE HostName = N'vm-02'
+    SELECT 1 FROM dbo.Host WHERE HostName = N'app-server'
 )
 BEGIN
     INSERT INTO dbo.Host
@@ -559,23 +575,25 @@ BEGIN
         ParentHostId,
         OperatingSystem,
         CPUCoreCount,
-        TotalRAMGB
+        TotalRAMGB,
+        IPAddress
     )
     VALUES
     (
-        N'vm-02',
+        N'app-server',
         'VM',
         @PhysicalHostId,
-        N'Linux',
+        N'Ubuntu Server 26.04.1 LTS',
         2,
-        4.000
+        4.000,
+        '192.168.10.101'
     );
 END;
 
 
 IF NOT EXISTS
 (
-    SELECT 1 FROM dbo.Host WHERE HostName = N'vm-03'
+    SELECT 1 FROM dbo.Host WHERE HostName = N'db-server'
 )
 BEGIN
     INSERT INTO dbo.Host
@@ -585,16 +603,18 @@ BEGIN
         ParentHostId,
         OperatingSystem,
         CPUCoreCount,
-        TotalRAMGB
+        TotalRAMGB,
+        IPAddress
     )
     VALUES
     (
-        N'vm-03',
+        N'db-server',
         'VM',
         @PhysicalHostId,
-        N'Linux',
+        N'Ubuntu Server',
         2,
-        4.000
+        4.000,
+        '192.168.10.104'
     );
 END;
 GO
@@ -780,10 +800,10 @@ SELECT COUNT(*) AS InventoryCount
 FROM dbo.Host
 WHERE HostName IN
 (
-    N'physical-host-01',
-    N'vm-01',
-    N'vm-02',
-    N'vm-03'
+    N'pve',
+    N'Monitor-server',
+    N'app-server',
+    N'db-server'
 );
 
 
@@ -909,19 +929,27 @@ WHERE MeasurementRecord.MetricValue IS NOT NULL
     Energy in Wh:
     watts * interval seconds / 3600
     Expected result: 0
+    Safe on both pre-migration (EstimatedPowerWatts/EstimatedEnergyWh)
+    and post-migration (PowerWatts/EnergyWh) schemas.
 */
 
-SELECT COUNT(*) AS BadEnergyEstimateCount
-FROM dbo.PowerReading
-WHERE Quality = 'ESTIMATED'
-  AND ABS
-      (
-          EstimatedEnergyWh
-          -
-          (
-              EstimatedPowerWatts
-              * IntervalSeconds
-              / 3600.0
-          )
-      ) > 0.00001;
+IF COL_LENGTH(N'dbo.PowerReading', N'EstimatedPowerWatts') IS NOT NULL
+BEGIN
+    EXEC sp_executesql N'
+        SELECT COUNT(*) AS BadEnergyEstimateCount
+        FROM dbo.PowerReading
+        WHERE Quality = ''ESTIMATED''
+          AND ABS(EstimatedEnergyWh - (EstimatedPowerWatts * IntervalSeconds / 3600.0)) > 0.00001;
+    ';
+END
+ELSE IF COL_LENGTH(N'dbo.PowerReading', N'PowerWatts') IS NOT NULL
+BEGIN
+    EXEC sp_executesql N'
+        SELECT COUNT(*) AS BadEnergyEstimateCount
+        FROM dbo.PowerReading
+        WHERE Quality = ''OK''
+          AND TelemetrySource = ''MODEL_ESTIMATE''
+          AND ABS(EnergyWh - (PowerWatts * IntervalSeconds / 3600.0)) > 0.00001;
+    ';
+END;
 GO

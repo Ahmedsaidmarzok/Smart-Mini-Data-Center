@@ -58,13 +58,13 @@ Represents an individual 5-second monitoring cycle for a given host.
 | `CollectedAtUtc` | `datetime2(3)` | NO | None | Timestamp of metrics collection |
 | `IntervalSeconds` | `int` | NO | `DEFAULT (5)`, `CHECK (IntervalSeconds = 5)` | Fixed 5-second polling interval |
 | `Status` | `varchar(16)` | NO | `CHECK (Status IN ('OK', 'PARTIAL', 'ERROR'))` | Cycle aggregate health |
-| `AgentVersion` | `varchar(40)` | NO | None | Python agent semantic version |
+| `AgentVersion` | `varchar(40)` | YES | NULL | Python agent semantic version |
 | `ErrorMessage` | `nvarchar(1000)` | YES | NULL | Diagnostic failure detail |
 | `InsertedAtUtc` | `datetime2(3)` | NO | `DEFAULT (SYSUTCDATETIME())` | Ingestion timestamp |
 
 **Unique Constraints:**
-- `UQ_CollectionCycle_Host_CollectedAtUtc`: `(HostId, CollectedAtUtc)`
-- `UQ_CollectionCycle_Cycle_Host`: `(CycleId, HostId)` (Required foreign-key target for composite child relationships)
+- `UQ_CollectionCycle_HostTime`: `(HostId, CollectedAtUtc)`
+- `UQ_CollectionCycle_CycleHost`: `(CycleId, HostId)` (Required foreign-key target for composite child relationships)
 
 ---
 
@@ -76,20 +76,20 @@ Lookup catalog defining system performance metrics and validation boundaries.
 | `MetricId` | `int IDENTITY(1,1)` | NO | PK | Metric catalog ID |
 | `MetricCode` | `varchar(64)` | NO | `UQ_MetricDefinition_MetricCode` | Unique business code |
 | `DisplayName` | `nvarchar(128)` | NO | None | Human-readable label |
-| `Category` | `varchar(32)` | NO | `CHECK (Category IN ('CPU', 'RAM', 'DISK', 'NETWORK', 'GPU'))` | Subsystem category |
-| `Unit` | `varchar(16)` | NO | None | Unit (`%`, `Bytes`, etc.) |
-| `ValueType` | `varchar(16)` | NO | `CHECK (ValueType IN ('DECIMAL', 'COUNTER'))` | Metric measurement type |
+| `Category` | `varchar(40)` | NO | None | Subsystem category (`CPU`, `RAM`, `DISK`, `NETWORK`, `GPU`) |
+| `Unit` | `varchar(32)` | NO | None | Unit (`%`, `bytes`, etc.) |
+| `ValueType` | `varchar(24)` | NO | `CHECK (ValueType IN ('DECIMAL', 'COUNTER'))` | Metric measurement type |
 | `MinValid` | `decimal(20,4)` | YES | NULL | Lower range bound |
 | `MaxValid` | `decimal(20,4)` | YES | NULL | Upper range bound |
-| `Source` | `varchar(32)` | NO | `DEFAULT ('AGENT')` | Origin of metric |
+| `Source` | `varchar(64)` | YES | NULL | Origin of metric (`Python psutil`, `nvidia-ml-py`, etc.) |
 | `IsActive` | `bit` | NO | `DEFAULT (1)` | Active collection flag |
 
 **Seeded Metric Definitions:**
 - `CPU_PERCENT`: DECIMAL, Unit: `%`, Range: [0.0000, 100.0000]
 - `RAM_PERCENT`: DECIMAL, Unit: `%`, Range: [0.0000, 100.0000]
 - `DISK_PERCENT`: DECIMAL, Unit: `%`, Range: [0.0000, 100.0000]
-- `NET_SENT_BYTES`: COUNTER, Unit: `Bytes`, Range: [0.0000, NULL]
-- `NET_RECV_BYTES`: COUNTER, Unit: `Bytes`, Range: [0.0000, NULL]
+- `NET_SENT_BYTES`: COUNTER, Unit: `bytes`, Range: [0.0000, NULL]
+- `NET_RECV_BYTES`: COUNTER, Unit: `bytes`, Range: [0.0000, NULL]
 - `GPU_PERCENT` (Sprint 2 Seed): DECIMAL, Unit: `%`, Range: [0.0000, 100.0000]
 - `GPU_MEM_PERCENT` (Sprint 2 Seed): DECIMAL, Unit: `%`, Range: [0.0000, 100.0000]
 
@@ -108,7 +108,7 @@ Stores individual subsystem metric readings per cycle.
 | `Quality` | `varchar(16)` | NO | `CHECK (Quality IN ('OK', 'MISSING', 'INVALID'))` | Measurement validity |
 
 **Unique Constraint:**
-- `UQ_Measurement_Cycle_Metric_Instance`: `(CycleId, MetricId, InstanceName)`
+- `UQ_Measurement_CycleMetricInstance`: `(CycleId, MetricId, InstanceName)`
 
 **Triggers:**
 - `TR_Measurement_ValidateMetricRange`: Validates `MetricValue` against `MinValid`/`MaxValid` when `Quality = 'OK'`.
@@ -122,17 +122,18 @@ Stores power and energy telemetry for Physical hosts only. Supports multiple con
 | Column | SQL Type | Nullable | Constraints & Defaults | Notes |
 |---|---|---|---|---|
 | `PowerReadingId` | `bigint IDENTITY(1,1)` | NO | PK | Surrogate primary key |
-| `CycleId` | `bigint` | NO | `FK_PowerReading_CollectionCycle` → `dbo.CollectionCycle(CycleId)` | Cycle reference |
-| `HostId` | `int` | NO | `FK_PowerReading_Host` → `dbo.Host(HostId)` | Physical host reference |
+| `CycleId` | `bigint` | NO | `FK_PowerReading_CycleHost` → `dbo.CollectionCycle(CycleId, HostId)` | Cycle reference |
+| `HostId` | `int` | NO | `FK_PowerReading_Host` → `dbo.Host(HostId)`, `FK_PowerReading_CycleHost` | Physical host reference |
+| `HostType` | `varchar(16)` | NO | `DEFAULT ('Physical')`, `CHECK (HostType = 'Physical')` | Fixed physical discriminator |
 | `PowerScope` | `varchar(32)` | NO | None | Measurement boundary (`CPU_PACKAGE`, `GPU`, `CPU_ESTIMATED`, `TOTAL_ESTIMATED`) |
 | `TelemetrySource` | `varchar(32)` | NO | None | Method category (`HARDWARE_SENSOR`, `MODEL_ESTIMATE`) |
 | `CalculationMethod` | `varchar(64)` | NO | None | Exact method name |
-| `ModelVersion` | `varchar(32)` | YES | NULL | Model version if estimated |
-| `ModelParameters` | `nvarchar(500)` | YES | NULL | Serialized JSON parameters |
-| `PowerWatts` | `decimal(16,4)` | YES | `CHECK (PowerWatts IS NULL OR PowerWatts >= 0)` | Canonical average power in Watts |
-| `EnergyWh` | `decimal(18,8)` | YES | `CHECK (EnergyWh IS NULL OR EnergyWh >= 0)` | Canonical energy consumed in Wh |
+| `ModelVersion` | `varchar(40)` | YES | NULL (altered from SCRUM-21 NOT NULL by SCRUM-23 migration) | Model version for estimates; `NULL` for direct hardware sensors |
+| `ModelParameters` | `nvarchar(1000)` | YES | NULL | Serialized JSON parameters (NULL for hardware sensors) |
+| `PowerWatts` | `decimal(16,4)` | YES | `CHECK` via `CK_PowerReading_Values` (>= 0 iff `OK`) | Canonical average power in Watts |
+| `EnergyWh` | `decimal(18,8)` | YES | `CHECK` via `CK_PowerReading_Values` (>= 0 iff `OK`) | Canonical energy consumed in Wh |
 | `IntervalSeconds` | `int` | NO | `DEFAULT (5)`, `CHECK (IntervalSeconds = 5)` | Nominal sampling cycle interval |
-| `ActualDurationSeconds` | `decimal(7,4)` | YES | `CHECK (ActualDurationSeconds IS NULL OR ActualDurationSeconds > 0)` | Actual monotonic elapsed time between hardware counter reads |
+| `ActualDurationSeconds` | `decimal(7,4)` | YES | `CHECK (ActualDurationSeconds IS NULL OR ActualDurationSeconds > 0)` when `OK` | Actual monotonic elapsed time between hardware counter reads (<= 999.9999) |
 | `Quality` | `varchar(16)` | NO | `CHECK (Quality IN ('OK', 'MISSING', 'INVALID'))` | Data quality status |
 
 **Unique Constraint:**
@@ -159,12 +160,17 @@ Stores component temperature readings per cycle.
 | `TemperatureReadingId` | `bigint IDENTITY(1,1)` | NO | PK | Surrogate primary key |
 | `CycleId` | `bigint` | NO | `FK_TemperatureReading_CollectionCycle` → `dbo.CollectionCycle(CycleId)` | Cycle reference |
 | `SensorName` | `nvarchar(128)` | NO | None | Hardware sensor identifier |
-| `ComponentType` | `varchar(32)` | NO | `CHECK (ComponentType IN ('CPU', 'GPU', 'DISK', 'MOTHERBOARD', 'OTHER'))` | Component category |
-| `TemperatureC` | `decimal(6,2)` | YES | `CHECK (TemperatureC IS NULL OR (TemperatureC >= -40.00 AND TemperatureC <= 150.00))` | Temperature in Celsius |
-| `Quality` | `varchar(16)` | NO | `CHECK (Quality IN ('OK', 'MISSING', 'INVALID', 'UNSUPPORTED'))` | Reading validity |
+| `ComponentType` | `varchar(20)` | NO | `CHECK (ComponentType IN ('CPU', 'GPU', 'DISK', 'MOTHERBOARD', 'OTHER'))` | Component category |
+| `TemperatureC` | `decimal(6,2)` | YES | Non-NULL iff `Quality = 'OK'`; range `[-40.00, 150.00]` validated in Python (`SCRUM-25`) | Temperature in Celsius |
+| `Quality` | `varchar(20)` | NO | `CHECK (Quality IN ('OK', 'MISSING', 'INVALID', 'UNSUPPORTED'))` | Reading validity |
 
 **Unique Constraint:**
 - `UQ_TemperatureReading_Cycle_Sensor`: `(CycleId, SensorName)`
+
+---
+
+## 2.7 Authoritative Migration Execution Order
+See [`01_Software/02_Database/MIGRATION_EXECUTION_ORDER.md`](../01_Software/02_Database/MIGRATION_EXECUTION_ORDER.md) for the exact step-by-step execution sequence, validation scripts, obsolete script warnings, and rollback ordering.
 
 ---
 

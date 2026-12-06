@@ -27,7 +27,7 @@ SELECT
     CalculationMethod,
     ModelVersion,
     Quality,
-    COUNT(*) AS RowCount
+    COUNT(*) AS [RowCount]
 FROM dbo.PowerReading
 GROUP BY CalculationMethod, ModelVersion, Quality;
 

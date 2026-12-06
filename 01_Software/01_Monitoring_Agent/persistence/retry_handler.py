@@ -53,7 +53,12 @@ PERMANENT_SQL_SERVER_ERRORS: Set[int] = {
     207,    # Invalid column name
     208,    # Invalid object name
     245,    # Conversion failed when converting syntax
+    2628,   # String or binary data would be truncated (SQL Server 2019+)
     8114,   # Error converting data type
+    8115,   # Arithmetic overflow error converting expression to data type
+    8152,   # String or binary data would be truncated
+    51002,  # TR_PowerReading_PhysicalOnly
+    52013,  # TR_Measurement_ValidateMetricRange
 }
 
 
@@ -75,25 +80,41 @@ class RetryHandler:
         self.jitter = jitter
 
     @staticmethod
-    def is_transient(exc: Exception) -> bool:
-        """
-        Determine whether an exception represents a transient, retryable database condition.
-        Inspects pyodbc.Error args, SQLSTATE, and native SQL Server error codes.
-        """
-        # 1. If exception has pyodbc args tuple: (sqlstate, message)
+    def is_permanent_sql_error(exc: Exception) -> bool:
+        """Return True if exc is an explicit non-retryable SQL integrity/schema error."""
         args = getattr(exc, "args", ())
         exc_str = str(exc)
 
-        # Check SQLSTATE if present in args
+        if args and isinstance(args[0], str):
+            sqlstate = args[0].strip()
+            if sqlstate in ("23000", "42000", "42S02", "42S22"):
+                return True
+
+        for perm_code in PERMANENT_SQL_SERVER_ERRORS:
+            if f"[{perm_code}]" in exc_str or f"Error {perm_code}" in exc_str:
+                return True
+
+        return False
+
+    @staticmethod
+    def is_transient(exc: Exception) -> bool:
+        """
+        Determine whether an exception represents a transient, retryable database condition.
+        DatabaseConnectionError fails fast so unreachable SQL Server routes directly to DLQ.
+        """
+        if type(exc).__name__ == "DatabaseConnectionError":
+            return False
+
+        args = getattr(exc, "args", ())
+        exc_str = str(exc)
+
         if args and isinstance(args[0], str):
             sqlstate = args[0].strip()
             if sqlstate in TRANSIENT_SQLSTATES:
                 return True
             if sqlstate in ("23000", "42000", "42S02", "42S22"):
-                # Integrity constraint or syntax violations are permanent
                 return False
 
-        # Check native error number if present in error message
         for perm_code in PERMANENT_SQL_SERVER_ERRORS:
             if f"[{perm_code}]" in exc_str or f"Error {perm_code}" in exc_str:
                 return False
@@ -102,7 +123,6 @@ class RetryHandler:
             if f"[{trans_code}]" in exc_str or f"Error {trans_code}" in exc_str:
                 return True
 
-        # Check common transient keywords
         lower_msg = exc_str.lower()
         if any(term in lower_msg for term in ("deadlock", "timeout expired", "communication link failure", "forcibly closed")):
             return True

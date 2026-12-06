@@ -26,6 +26,8 @@ from models.collected_sample import PowerTelemetrySample
 from validation.validation_models import ValidatedPowerReading
 from validation.reading_quality_rules import (
     APPROVED_POWER_MATRIX,
+    DECIMAL_16_4_MAX,
+    DECIMAL_18_8_MAX,
     POWER_ENERGY_TOLERANCE_WH,
     is_valid_finite_number,
     to_decimal,
@@ -278,10 +280,42 @@ class PowerTelemetryValidator:
             # If energy_wh was omitted, compute it from the formula
             energy_wh = expected_energy_wh
 
-        # 7. Quantization to database decimal types
+        # 7. Quantization and SQL DECIMAL(16,4) / DECIMAL(18,8) overflow checks
         dec_watts = to_decimal(watts, decimal_places=4)          # decimal(16,4)
         dec_energy = to_decimal(energy_wh, decimal_places=8)      # decimal(18,8)
         dec_duration = to_decimal(duration, decimal_places=4)    # decimal(7,4)
+
+        if dec_watts is None or abs(dec_watts) > DECIMAL_16_4_MAX:
+            return ValidatedPowerReading(
+                power_scope=scope,
+                telemetry_source=source,
+                calculation_method=method,
+                power_watts=None,
+                energy_wh=None,
+                actual_duration_seconds=None,
+                interval_seconds=5,
+                model_version=norm_model_version,
+                model_parameters_json=model_params_json,
+                quality="INVALID",
+                error_message=f"PowerWatts ({watts}) exceeds SQL DECIMAL(16,4) bounds.",
+                raw_sample=sample,
+            )
+
+        if dec_energy is None or abs(dec_energy) > DECIMAL_18_8_MAX:
+            return ValidatedPowerReading(
+                power_scope=scope,
+                telemetry_source=source,
+                calculation_method=method,
+                power_watts=None,
+                energy_wh=None,
+                actual_duration_seconds=None,
+                interval_seconds=5,
+                model_version=norm_model_version,
+                model_parameters_json=model_params_json,
+                quality="INVALID",
+                error_message=f"EnergyWh ({energy_wh}) exceeds SQL DECIMAL(18,8) bounds.",
+                raw_sample=sample,
+            )
 
         return ValidatedPowerReading(
             power_scope=scope,

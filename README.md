@@ -1,4 +1,4 @@
-﻿# Smart Mini Data Center
+# Smart Mini Data Center
 
 University Engineering Project simulating a virtualized mini data center on **Proxmox VE 9.2.2** with real-time OS/hypervisor telemetry, software-modeled physical host power estimation, and **Microsoft SQL Server** persistence.
 

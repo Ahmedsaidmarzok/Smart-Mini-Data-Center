@@ -40,6 +40,8 @@ def canonical_decimal_str(val: Optional[Any]) -> Optional[str]:
     """
     if val is None:
         return None
+    if isinstance(val, bool):
+        raise TypeError("Boolean value cannot be serialized as a canonical decimal.")
     if isinstance(val, (int, float)):
         if math.isnan(val) or math.isinf(val):
             raise ValueError(f"Non-finite numeric value rejected before fingerprinting: {val}")

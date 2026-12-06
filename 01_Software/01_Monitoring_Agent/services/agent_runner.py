@@ -135,6 +135,7 @@ class MonitoringAgentRunner:
         self.max_replay_batches_per_cycle = max_replay_batches_per_cycle
         self._rules_synced = False
         self._last_rule_snapshot: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+        self._last_cycle_ts_ms: Optional[int] = None
 
     def request_stop(self, signum: Optional[int] = None, _frame: Any = None) -> None:
         """Signal the runner loop to stop cleanly."""
@@ -186,7 +187,7 @@ class MonitoringAgentRunner:
         local_sample: Optional[CollectedSample] = None
         local_host_name = self.config.app_server_host_name or self.config.host_name
         try:
-            local_sample = self.local_service.execute_cycle()
+            local_sample = self.local_service.execute_cycle(collected_at=cycle_ts)
             local_host_name = local_sample.host_name
         except Exception as exc:
             logger.error("Local App Server telemetry collection failed for '%s': %s", local_host_name, exc)
@@ -216,19 +217,44 @@ class MonitoringAgentRunner:
 
         return samples
 
+    def _resolve_monotonic_cycle_ts(self, collected_at: Optional[datetime]) -> datetime:
+        """Normalize cycle_ts to UTC and guard against backward NTP steps colliding on datetime2(3)."""
+        if collected_at is not None:
+            return collected_at
+        now = datetime.now(timezone.utc)
+        ms = int(now.timestamp() * 1000)
+        if self._last_cycle_ts_ms is not None and ms <= self._last_cycle_ts_ms:
+            ms = self._last_cycle_ts_ms + 1
+            now = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
+        self._last_cycle_ts_ms = ms
+        return now
+
     def run_once(self, collected_at: Optional[datetime] = None) -> List[HostCycleOutcome]:
         """Execute one complete collection, validation, SQL persistence, and bounded DLQ replay cycle."""
-        cycle_ts = collected_at or datetime.now(timezone.utc)
+        cycle_ts = self._resolve_monotonic_cycle_ts(collected_at)
         start = time.monotonic()
 
         self._sync_validation_rules()
         raw_samples = self._collect_all_samples(cycle_ts)
 
         outcomes: List[HostCycleOutcome] = []
+        sql_unreachable_err: Optional[str] = None
+
         for sample in raw_samples:
             try:
                 validated = self.validation_engine.validate_cycle(sample)
-                cycle_id = self.sql_writer.persist_reading(validated)
+                if sql_unreachable_err is not None:
+                    enqueue_fn = getattr(self.sql_writer, "enqueue_offline", None)
+                    if callable(enqueue_fn):
+                        enqueue_fn(validated, sql_unreachable_err)
+                        cycle_id = None
+                    else:
+                        cycle_id = self.sql_writer.persist_reading(validated)
+                else:
+                    cycle_id = self.sql_writer.persist_reading(validated)
+                    conn_err = getattr(self.sql_writer, "last_connection_error", None)
+                    if cycle_id is None and isinstance(conn_err, str) and conn_err:
+                        sql_unreachable_err = conn_err
                 outcomes.append(
                     HostCycleOutcome(
                         host_name=sample.host_name,
@@ -254,12 +280,15 @@ class MonitoringAgentRunner:
         self._apply_catalog_rules_if_available()
 
         replayed = 0
-        try:
-            replayed = self.sql_writer.replay_queued_batches(
-                max_batches=self.max_replay_batches_per_cycle
-            )
-        except Exception as exc:
-            logger.warning("DLQ replay attempt failed cleanly (will retry next cycle): %s", exc)
+        if sql_unreachable_err is not None:
+            logger.warning("Skipping DLQ replay this cycle because SQL Server is unreachable (%s).", sql_unreachable_err)
+        else:
+            try:
+                replayed = self.sql_writer.replay_queued_batches(
+                    max_batches=self.max_replay_batches_per_cycle
+                )
+            except Exception as exc:
+                logger.warning("DLQ replay attempt failed cleanly (will retry next cycle): %s", exc)
 
         elapsed_ms = (time.monotonic() - start) * 1000.0
         persisted_count = sum(1 for o in outcomes if o.cycle_id is not None)

@@ -24,7 +24,7 @@ import logging
 import os
 from pathlib import Path
 import threading
-from typing import Any, List, Set
+from typing import Any, Dict, List, Set
 
 from validation.validation_models import (
     ValidatedReading,
@@ -57,6 +57,7 @@ class QueueManager:
 
     def __init__(self, queue_file_path: str = "failed_batches.jsonl"):
         self.queue_path = Path(queue_file_path)
+        self.poison_path = self.queue_path.with_name(f"{self.queue_path.stem}.poison.jsonl")
         self._lock = threading.Lock()
         self._queued_run_ids: Set[str] = set()
 
@@ -241,6 +242,38 @@ class QueueManager:
 
         return batches
 
+    def _rewrite_queue_excluding_unlocked(self, run_ids_to_remove: Set[str]) -> Set[str]:
+        """Rewrite queue_path excluding run_ids_to_remove while preserving corrupted lines."""
+        temp_path = self.queue_path.with_suffix(".tmp")
+        remaining_ids: Set[str] = set()
+
+        with open(self.queue_path, "r", encoding="utf-8") as in_f, open(temp_path, "w", encoding="utf-8") as out_f:
+            for line_no, line in enumerate(in_f, start=1):
+                line_str = line.strip()
+                if not line_str:
+                    continue
+                try:
+                    data = json.loads(line_str)
+                    r_id = data.get("run_id")
+                    if r_id in run_ids_to_remove:
+                        continue
+                    out_f.write(line_str + "\n")
+                    if r_id:
+                        remaining_ids.add(r_id)
+                except json.JSONDecodeError as jde:
+                    logger.error(
+                        "Preserving corrupted line %d during queue rewrite in '%s': %s (Error: %s)",
+                        line_no, self.queue_path, line_str, jde,
+                    )
+                    out_f.write(line_str + "\n")
+
+            out_f.flush()
+            os.fsync(out_f.fileno())
+
+        os.replace(temp_path, self.queue_path)
+        self._queued_run_ids = remaining_ids
+        return remaining_ids
+
     def acknowledge_replayed_batches(self, successfully_replayed_run_ids: Set[str]):
         """
         Rewrite queue file retaining only un-replayed batches.
@@ -250,34 +283,45 @@ class QueueManager:
             return
 
         with self._lock:
-            temp_path = self.queue_path.with_suffix(".tmp")
-            remaining_ids: Set[str] = set()
+            remaining_ids = self._rewrite_queue_excluding_unlocked(successfully_replayed_run_ids)
+            logger.info(
+                "Acknowledged %d replayed batches; %d batches remain in queue.",
+                len(successfully_replayed_run_ids), len(remaining_ids),
+            )
 
-            with open(self.queue_path, "r", encoding="utf-8") as in_f, open(temp_path, "w", encoding="utf-8") as out_f:
-                for line_no, line in enumerate(in_f, start=1):
+    def quarantine_poison_batches(self, poison_reasons: Dict[str, str]) -> int:
+        """
+        Move permanently un-replayable batches to a sidecar .poison.jsonl file so they
+        never starve valid FIFO batches behind them, while preserving full audit data.
+        """
+        if not poison_reasons or not self.queue_path.exists():
+            return 0
+
+        with self._lock:
+            quarantined_count = 0
+            self.poison_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.queue_path, "r", encoding="utf-8") as in_f, open(self.poison_path, "a", encoding="utf-8") as poison_f:
+                for line in in_f:
                     line_str = line.strip()
                     if not line_str:
                         continue
                     try:
                         data = json.loads(line_str)
-                        r_id = data.get("run_id")
-                        if r_id in successfully_replayed_run_ids:
-                            continue  # Acknowledged: omit from new file
-                        out_f.write(line_str + "\n")
-                        if r_id:
-                            remaining_ids.add(r_id)
-                    except json.JSONDecodeError as jde:
-                        # DO NOT DISCARD CORRUPTED LINES: preserve them in queue file and log error
-                        logger.error(
-                            "Preserving corrupted line %d during acknowledgement in '%s': %s (Error: %s)",
-                            line_no, self.queue_path, line_str, jde
-                        )
-                        out_f.write(line_str + "\n")
+                    except json.JSONDecodeError:
+                        continue
+                    r_id = data.get("run_id")
+                    if r_id in poison_reasons:
+                        data["poison_reason"] = poison_reasons[r_id]
+                        data["quarantined_at"] = datetime.now(timezone.utc).isoformat()
+                        poison_f.write(json.dumps(data, default=_decimal_default) + "\n")
+                        quarantined_count += 1
+                poison_f.flush()
+                os.fsync(poison_f.fileno())
 
-                out_f.flush()
-                os.fsync(out_f.fileno())
-
-            # Atomic replace
-            os.replace(temp_path, self.queue_path)
-            self._queued_run_ids = remaining_ids
-            logger.info("Acknowledged %d replayed batches; %d batches remain in queue.", len(successfully_replayed_run_ids), len(remaining_ids))
+            if quarantined_count > 0:
+                remaining_ids = self._rewrite_queue_excluding_unlocked(set(poison_reasons.keys()))
+                logger.error(
+                    "Quarantined %d poison batch(es) to '%s'; %d batches remain in active queue.",
+                    quarantined_count, self.poison_path, len(remaining_ids),
+                )
+            return quarantined_count

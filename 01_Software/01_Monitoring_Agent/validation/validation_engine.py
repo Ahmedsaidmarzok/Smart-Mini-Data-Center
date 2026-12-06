@@ -58,35 +58,49 @@ class TelemetryValidationEngine:
         """
         validation_errors: List[str] = list(sample.collector_errors)
 
-        # 1. Validate Measurements
+        # 1. Validate Measurements (deduplicate UQ_Measurement_CycleMetricInstance keys)
         validated_measurements: List[ValidatedMeasurement] = []
+        seen_meas_keys = set()
         for m in sample.metrics:
             vm = self.metric_validator.validate_measurement(m)
+            m_key = (vm.metric_code, vm.instance_name)
+            if m_key in seen_meas_keys:
+                logger.warning("Skipping duplicate measurement key %s in cycle run_id=%s.", m_key, sample.run_id)
+                continue
+            seen_meas_keys.add(m_key)
             validated_measurements.append(vm)
             if vm.quality == "INVALID" and vm.error_message:
                 validation_errors.append(f"Measurement {vm.metric_code}[{vm.instance_name}]: {vm.error_message}")
 
-        # 2. Validate Temperatures
+        # 2. Validate Temperatures (deduplicate UQ_TemperatureReading_Cycle_Sensor keys)
         validated_temperatures: List[ValidatedTemperature] = []
+        seen_temp_keys = set()
         for t in sample.temperatures:
             vt = self.metric_validator.validate_temperature(t)
+            if vt.sensor_name in seen_temp_keys:
+                logger.warning("Skipping duplicate temperature sensor '%s' in cycle run_id=%s.", vt.sensor_name, sample.run_id)
+                continue
+            seen_temp_keys.add(vt.sensor_name)
             validated_temperatures.append(vt)
             if vt.quality == "INVALID" and vt.error_message:
                 validation_errors.append(f"Temperature {vt.sensor_name}: {vt.error_message}")
 
-        # 3. Validate Power Readings (Enforce Physical-only host restriction)
+        # 3. Validate Power Readings (Enforce Physical-only host restriction and UQ_PowerReading_CycleScope)
         validated_power: List[ValidatedPowerReading] = []
         if sample.host_type == "VM":
             if sample.power_readings:
                 msg = f"Host '{sample.host_name}' is a VM: power readings are prohibited by TR_PowerReading_PhysicalOnly."
                 logger.warning(msg)
                 validation_errors.append(msg)
-                # Prohibit power readings for VMs completely
                 validated_power = []
         else:
-            # Physical host
+            seen_power_scopes = set()
             for p in sample.power_readings:
                 vp = self.power_validator.validate_power_reading(p)
+                if vp.power_scope in seen_power_scopes:
+                    logger.warning("Skipping duplicate power scope '%s' in cycle run_id=%s.", vp.power_scope, sample.run_id)
+                    continue
+                seen_power_scopes.add(vp.power_scope)
                 validated_power.append(vp)
                 if vp.quality == "INVALID" and vp.error_message:
                     validation_errors.append(f"Power {vp.power_scope}: {vp.error_message}")
@@ -132,7 +146,12 @@ class TelemetryValidationEngine:
                 cycle_error_msg = cycle_error_msg[:997] + "..."
         else:
             cycle_status = "ERROR"
-            cycle_error_msg = "Critical cycle failure: all core metrics failed validation."
+            if core_total_count > 0 and all(
+                vm.quality == "MISSING" for vm in validated_measurements if vm.metric_code in CORE_METRIC_CODES
+            ) and not validation_errors:
+                cycle_error_msg = "All core metrics unavailable (MISSING) — target host or VM may be stopped."
+            else:
+                cycle_error_msg = "Critical cycle failure: all core metrics failed validation."
 
         return ValidatedReading(
             run_id=sample.run_id,

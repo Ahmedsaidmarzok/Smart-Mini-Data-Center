@@ -17,7 +17,7 @@ Related SCRUM Tickets:
 """
 
 import math
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Optional, Set, Tuple
 
 # Database Quality Enumerations
@@ -45,6 +45,11 @@ POWER_ENERGY_TOLERANCE_WH: float = 0.0005
 TEMP_MIN_CELSIUS: float = -40.00
 TEMP_MAX_CELSIUS: float = 150.00
 
+# SQL Server DECIMAL(p, s) maximum absolute magnitudes
+DECIMAL_20_4_MAX: Decimal = Decimal("9999999999999999.9999")
+DECIMAL_16_4_MAX: Decimal = Decimal("999999999999.9999")
+DECIMAL_18_8_MAX: Decimal = Decimal("9999999999.99999999")
+
 
 def is_valid_finite_number(val: Optional[float]) -> bool:
     """Check if value is a non-None, finite floating-point number (not NaN, +Inf, -Inf)."""
@@ -59,9 +64,12 @@ def is_valid_finite_number(val: Optional[float]) -> bool:
 def to_decimal(val: Optional[float], decimal_places: int) -> Optional[Decimal]:
     """
     Safely convert a finite float to a quantised Decimal with exact precision.
-    Returns None if val is None or not finite.
+    Returns None if val is None, not finite, or overflows Python Decimal precision.
     """
     if not is_valid_finite_number(val):
         return None
     fmt = "0." + "0" * decimal_places if decimal_places > 0 else "0"
-    return Decimal(str(val)).quantize(Decimal(fmt), rounding=ROUND_HALF_UP)
+    try:
+        return Decimal(str(val)).quantize(Decimal(fmt), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return None

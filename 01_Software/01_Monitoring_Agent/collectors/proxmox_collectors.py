@@ -18,7 +18,8 @@ Related SCRUM Tickets:
 
 from datetime import datetime, timezone
 import logging
-from typing import List, Optional
+import math
+from typing import Any, List, Optional
 import uuid
 
 from collectors.power_estimator import CPUPowerEstimator
@@ -34,18 +35,30 @@ from models.collected_sample import (
 logger = logging.getLogger(__name__)
 
 
+def _is_real_number(val: Any) -> bool:
+    """Return True if val is a finite int/float and strictly not a Python bool."""
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+
+
+def _proxmox_cpu_to_percent(raw_cpu: Any) -> Optional[float]:
+    """Convert Proxmox CPU fraction (0.0..1.0) to percent, clamping small hypervisor overshoot."""
+    if not _is_real_number(raw_cpu):
+        return None
+    frac = float(raw_cpu)
+    if 1.0 < frac <= 1.10:
+        return 100.0
+    return frac * 100.0
+
+
 def _safe_percent(used: Optional[float], total: Optional[float]) -> Optional[float]:
     """Compute bounded percentage (used / total) * 100 when total > 0."""
-    if used is None or total is None:
+    if not _is_real_number(used) or not _is_real_number(total):
         return None
-    try:
-        u = float(used)
-        t = float(total)
-        if t <= 0:
-            return None
-        return (u / t) * 100.0
-    except (TypeError, ValueError):
+    u = float(used)
+    t = float(total)
+    if t <= 0:
         return None
+    return (u / t) * 100.0
 
 
 class ProxmoxNodeCollector:
@@ -86,10 +99,9 @@ class ProxmoxNodeCollector:
         try:
             status = self.client.get_node_status(self.node_name)
 
-            # 1. CPU Usage (Proxmox reports fraction 0.0..1.0)
-            raw_cpu = status.get("cpu")
-            if isinstance(raw_cpu, (int, float)):
-                cpu_pct = float(raw_cpu) * 100.0
+            # 1. CPU Usage (Proxmox reports fraction 0.0..1.0; small >1.0 burst clamped to 100.0%)
+            cpu_pct = _proxmox_cpu_to_percent(status.get("cpu"))
+            if cpu_pct is not None:
                 metrics.append(MetricSample("CPU_PERCENT", "", cpu_pct, "COLLECTED"))
             else:
                 metrics.append(
@@ -140,8 +152,6 @@ class ProxmoxNodeCollector:
                         if not st_name:
                             continue
                         pct = _safe_percent(pool.get("used"), pool.get("total"))
-                        if pct is None and isinstance(pool.get("used_fraction"), (int, float)):
-                            pct = float(pool["used_fraction"]) * 100.0
                         inst = f"storage:{st_name}"
                         if pct is not None and inst not in seen_instances:
                             seen_instances.add(inst)
@@ -252,9 +262,9 @@ class ProxmoxVMCollector:
                 ])
             else:
                 # 1. CPU Utilization
-                raw_cpu = vm.get("cpu")
-                if isinstance(raw_cpu, (int, float)):
-                    metrics.append(MetricSample("CPU_PERCENT", "", float(raw_cpu) * 100.0, "COLLECTED"))
+                vm_cpu_pct = _proxmox_cpu_to_percent(vm.get("cpu"))
+                if vm_cpu_pct is not None:
+                    metrics.append(MetricSample("CPU_PERCENT", "", vm_cpu_pct, "COLLECTED"))
                 else:
                     metrics.append(
                         MetricSample(
@@ -278,12 +288,12 @@ class ProxmoxVMCollector:
                 # 3. Network Cumulative Byte Counters
                 netout = vm.get("netout")
                 netin = vm.get("netin")
-                if isinstance(netout, (int, float)):
+                if _is_real_number(netout):
                     metrics.append(MetricSample("NET_SENT_BYTES", "proxmox_net", float(netout), "COLLECTED"))
                 else:
                     metrics.append(MetricSample("NET_SENT_BYTES", "proxmox_net", None, "MISSING", "Missing VM 'netout'."))
 
-                if isinstance(netin, (int, float)):
+                if _is_real_number(netin):
                     metrics.append(MetricSample("NET_RECV_BYTES", "proxmox_net", float(netin), "COLLECTED"))
                 else:
                     metrics.append(MetricSample("NET_RECV_BYTES", "proxmox_net", None, "MISSING", "Missing VM 'netin'."))

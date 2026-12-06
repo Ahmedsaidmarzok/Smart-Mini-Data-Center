@@ -17,6 +17,7 @@ Related SCRUM Tickets:
 """
 
 import logging
+import time
 from typing import Optional
 import psutil
 
@@ -33,9 +34,11 @@ class CPUCollector:
         Initialize CPU collector.
         If prime_on_init is True, makes an initial non-blocking call to prime psutil's internal timer.
         """
+        self._primed_at: Optional[float] = None
         if prime_on_init:
             try:
                 psutil.cpu_percent(interval=None)
+                self._primed_at = time.monotonic()
             except Exception as e:
                 logger.warning("Failed to prime psutil.cpu_percent: %s", e)
 
@@ -43,11 +46,17 @@ class CPUCollector:
         """
         Collect aggregate CPU utilization percentage.
         :param sample_interval: Optional blocking sample duration in seconds.
-                               If None, returns utilization since previous call.
+                               If None, uses a brief 50ms window if called <50ms after priming.
         :return: MetricSample with metric_code='CPU_PERCENT'.
         """
         try:
-            val = psutil.cpu_percent(interval=sample_interval)
+            effective_interval = sample_interval
+            if effective_interval is None and self._primed_at is not None:
+                if (time.monotonic() - self._primed_at) < 0.05:
+                    effective_interval = 0.05
+                self._primed_at = None
+
+            val = psutil.cpu_percent(interval=effective_interval)
             return MetricSample(
                 metric_code="CPU_PERCENT",
                 instance_name="",

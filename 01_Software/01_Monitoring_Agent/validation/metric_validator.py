@@ -16,6 +16,8 @@ Related SCRUM Tickets:
     - SCRUM-26 (Test Fixtures): Test harnesses for range validation.
 """
 
+from decimal import Decimal
+import hashlib
 import logging
 from typing import Dict, NamedTuple, Optional
 
@@ -23,6 +25,7 @@ from models.collected_sample import MetricSample, TemperatureSample
 from validation.validation_models import ValidatedMeasurement, ValidatedTemperature
 from validation.reading_quality_rules import (
     COMPONENT_TYPES,
+    DECIMAL_20_4_MAX,
     TEMP_MIN_CELSIUS,
     TEMP_MAX_CELSIUS,
     is_valid_finite_number,
@@ -30,6 +33,15 @@ from validation.reading_quality_rules import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _truncate_sql_identifier(value: Optional[str], max_len: int = 128) -> str:
+    """Ensure SQL NVARCHAR(128) identifiers stay within length limits without hash collisions."""
+    clean = value if value is not None else ""
+    if len(clean) <= max_len:
+        return clean
+    digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:7]
+    return f"{clean[:max_len - 8]}#{digest}"
 
 
 class MetricRule(NamedTuple):
@@ -71,7 +83,7 @@ class SubsystemMetricValidator:
         :return: ValidatedMeasurement with assigned Quality ('OK', 'MISSING', 'INVALID').
         """
         code = sample.metric_code
-        instance = sample.instance_name
+        instance = _truncate_sql_identifier(sample.instance_name, max_len=128)
 
         # 1. Unknown metric code check
         if code not in self.rules:
@@ -121,8 +133,19 @@ class SubsystemMetricValidator:
                 raw_sample=sample,
             )
 
-        # 5. Catalog boundary check (MinValid / MaxValid)
-        if rule.min_valid is not None and val < rule.min_valid:
+        # 5. Quantize to 4 decimal places per decimal(20,4) and enforce SQL overflow & range bounds
+        dec_val = to_decimal(val, decimal_places=4)
+        if dec_val is None or abs(dec_val) > DECIMAL_20_4_MAX:
+            return ValidatedMeasurement(
+                metric_code=code,
+                instance_name=instance,
+                metric_value=None,
+                quality="INVALID",
+                error_message=f"Value {val} exceeds SQL DECIMAL(20,4) precision bounds.",
+                raw_sample=sample,
+            )
+
+        if rule.min_valid is not None and dec_val < Decimal(str(rule.min_valid)):
             return ValidatedMeasurement(
                 metric_code=code,
                 instance_name=instance,
@@ -132,7 +155,7 @@ class SubsystemMetricValidator:
                 raw_sample=sample,
             )
 
-        if rule.max_valid is not None and val > rule.max_valid:
+        if rule.max_valid is not None and dec_val > Decimal(str(rule.max_valid)):
             return ValidatedMeasurement(
                 metric_code=code,
                 instance_name=instance,
@@ -142,8 +165,6 @@ class SubsystemMetricValidator:
                 raw_sample=sample,
             )
 
-        # 6. Valid measurement: quantize to 4 decimal places per decimal(20,4)
-        dec_val = to_decimal(val, decimal_places=4)
         return ValidatedMeasurement(
             metric_code=code,
             instance_name=instance,
@@ -159,7 +180,7 @@ class SubsystemMetricValidator:
         :param sample: Raw TemperatureSample.
         :return: ValidatedTemperature with assigned Quality ('OK', 'MISSING', 'INVALID', 'UNSUPPORTED').
         """
-        sensor = sample.sensor_name
+        sensor = _truncate_sql_identifier(sample.sensor_name, max_len=128)
         comp_type = sample.component_type
 
         # 1. ComponentType validation against allowed categories

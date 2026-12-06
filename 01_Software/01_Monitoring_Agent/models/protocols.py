@@ -14,7 +14,7 @@ from models.collected_sample import CollectedSample
 class LocalCycleServiceProtocol(Protocol):
     """Port for collecting OS-level telemetry on the local host."""
 
-    def execute_cycle(self) -> CollectedSample: ...
+    def execute_cycle(self, collected_at: Optional[datetime] = None) -> CollectedSample: ...
 
 
 class TargetCollectorProtocol(Protocol):

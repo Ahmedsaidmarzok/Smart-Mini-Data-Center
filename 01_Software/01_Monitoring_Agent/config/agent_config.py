@@ -88,6 +88,11 @@ class AgentConfig:
                 f"got {self.collection_interval}."
             )
 
+        if len(self.agent_version) > 40:
+            raise ConfigurationError(
+                f"SMDC_AGENT_VERSION cannot exceed 40 characters (VARCHAR(40)), got {len(self.agent_version)}."
+            )
+
         if self.power_idle_watts is not None or self.power_max_watts is not None:
             if self.power_idle_watts is None or self.power_max_watts is None:
                 raise ConfigurationError(

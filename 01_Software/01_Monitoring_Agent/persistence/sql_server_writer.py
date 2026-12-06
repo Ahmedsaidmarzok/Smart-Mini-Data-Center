@@ -15,7 +15,7 @@ from config.redaction import mask_connection_secrets
 from persistence.metric_catalog import CatalogState, MetricCatalog
 from persistence.queue_manager import QueueManager
 from persistence.retry_handler import RetryHandler
-from persistence.transaction_manager import TransactionManager
+from persistence.transaction_manager import DatabaseConnectionError, TransactionManager
 from validation.validation_models import (
     ValidatedReading,
     compute_canonical_fingerprint,
@@ -70,6 +70,10 @@ class HostResolver:
         host_type = str(row[1]).strip()
         self.cache[host_name] = (host_id, host_type, now)
         return host_id, host_type
+
+    def evict(self, host_name: str) -> None:
+        """Evict cached host metadata after a failed transaction."""
+        self.cache.pop(host_name, None)
 
 
 class CycleIdempotencyChecker:
@@ -206,6 +210,8 @@ class SQLServerWriter:
         self.host_cache_ttl_seconds = host_cache_ttl_seconds
         self._host_resolver = HostResolver(ttl_seconds=host_cache_ttl_seconds)
         self._idempotency_checker = CycleIdempotencyChecker()
+        self._poison_run_ids: Set[str] = set()
+        self.last_connection_error: Optional[str] = None
 
     def _resolve_host(self, cursor: Any, host_name: str) -> Tuple[int, str]:
         return self._host_resolver.resolve(cursor, host_name)
@@ -280,6 +286,10 @@ class SQLServerWriter:
 
         resolved_metric_ids = self._resolve_authoritative_metric_ids(cursor, reading)
 
+        err_msg = reading.telemetry_error_message
+        if err_msg is not None and len(err_msg) > 1000:
+            err_msg = err_msg[:997] + "..."
+
         cycle_query = """
             INSERT INTO dbo.CollectionCycle (HostId, CollectedAtUtc, IntervalSeconds, Status, AgentVersion, ErrorMessage)
             OUTPUT INSERTED.CycleId
@@ -294,7 +304,7 @@ class SQLServerWriter:
                 reading.interval_seconds,
                 reading.cycle_status,
                 reading.agent_version,
-                reading.telemetry_error_message,
+                err_msg,
             ),
         )
 
@@ -367,8 +377,15 @@ class SQLServerWriter:
 
         return cycle_id
 
+    def enqueue_offline(self, reading: ValidatedReading, failure_reason: str) -> None:
+        """Queue reading directly to DLQ without attempting a doomed SQL connection."""
+        safe_err = mask_connection_secrets(failure_reason)
+        self.queue_mgr.enqueue_failed_batch(reading, failure_reason=safe_err)
+
     def persist_reading(self, reading: ValidatedReading) -> Optional[int]:
         """Persist a ValidatedReading batch to SQL Server with retry and DLQ routing."""
+        self.last_connection_error = None
+
         def _execute_tx() -> int:
             with self.tx_mgr.transaction() as cursor:
                 return self._insert_batch_atomic(cursor, reading)
@@ -378,7 +395,10 @@ class SQLServerWriter:
             logger.info("Successfully persisted batch run_id=%s as CycleId=%d.", reading.run_id, cycle_id)
             return cycle_id
         except Exception as exc:
+            self._host_resolver.evict(reading.host_name)
             safe_err = mask_connection_secrets(f"{type(exc).__name__}: {exc}")
+            if isinstance(exc, DatabaseConnectionError):
+                self.last_connection_error = safe_err
             logger.error(
                 "Failed to persist batch run_id=%s to database (%s); routing to dead-letter queue.",
                 reading.run_id, safe_err,
@@ -386,24 +406,36 @@ class SQLServerWriter:
             self.queue_mgr.enqueue_failed_batch(reading, failure_reason=safe_err)
             return None
 
+    @staticmethod
+    def _is_poison_replay_error(exc: Exception) -> bool:
+        if isinstance(exc, (PayloadConflictError, VMHostPowerViolationError)):
+            return True
+        if isinstance(exc, (DatabaseConnectionError, HostNotFoundError, RetryableMetricCatalogError)):
+            return False
+        return RetryHandler.is_permanent_sql_error(exc)
+
     def replay_queued_batches(self, max_batches: Optional[int] = 50) -> int:
-        """Drain up to max_batches pending DLQ batches per call to prevent cycle starvation."""
+        """Drain up to max_batches pending DLQ batches per call in FIFO order without poison starvation."""
         pending = self.queue_mgr.load_pending_batches()
         if not pending:
             return 0
 
-        if max_batches is not None and max_batches > 0:
-            target_batches = pending[:max_batches]
-        else:
-            target_batches = pending
+        limit = max_batches if (max_batches is not None and max_batches > 0) else len(pending)
+        logger.info("Starting dead-letter replay (limit=%d, queued=%d)...", limit, len(pending))
 
-        logger.info(
-            "Starting dead-letter replay for %d/%d queued batch(es)...",
-            len(target_batches), len(pending),
-        )
         replayed_run_ids: Set[str] = set()
+        missing_hosts: Set[str] = set()
+        attempted = 0
 
-        for batch in target_batches:
+        for batch in pending:
+            if attempted >= limit:
+                break
+            if batch.run_id in self._poison_run_ids:
+                continue
+            if batch.host_name in missing_hosts:
+                continue
+
+            attempted += 1
             try:
                 def _execute_single() -> int:
                     with self.tx_mgr.transaction() as cursor:
@@ -412,8 +444,28 @@ class SQLServerWriter:
                 cycle_id = self.retry_handler.execute(_execute_single)
                 replayed_run_ids.add(batch.run_id)
                 logger.info("Successfully replayed queued batch run_id=%s as CycleId=%d.", batch.run_id, cycle_id)
+            except DatabaseConnectionError as exc:
+                self._host_resolver.evict(batch.host_name)
+                logger.warning(
+                    "SQL Server unavailable during DLQ replay (%s); deferring remaining %d batch(es).",
+                    mask_connection_secrets(str(exc)), len(pending),
+                )
+                break
+            except HostNotFoundError as exc:
+                self._host_resolver.evict(batch.host_name)
+                missing_hosts.add(batch.host_name)
+                logger.warning("Host '%s' missing/inactive during DLQ replay; skipping host for this pass (%s).", batch.host_name, exc)
             except Exception as exc:
-                logger.warning("Replay attempt failed for batch run_id=%s (%s); retaining in queue.", batch.run_id, exc)
+                self._host_resolver.evict(batch.host_name)
+                if self._is_poison_replay_error(exc):
+                    self._poison_run_ids.add(batch.run_id)
+                    safe_reason = mask_connection_secrets(f"{type(exc).__name__}: {exc}")
+                    logger.error(
+                        "Poison DLQ batch run_id=%s detected (%s); retaining in DLQ and skipping future replay.",
+                        batch.run_id, safe_reason,
+                    )
+                else:
+                    logger.warning("Replay attempt failed for batch run_id=%s (%s); retaining in queue.", batch.run_id, exc)
 
         if replayed_run_ids:
             self.queue_mgr.acknowledge_replayed_batches(replayed_run_ids)

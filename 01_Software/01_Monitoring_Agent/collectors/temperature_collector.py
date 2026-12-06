@@ -95,7 +95,11 @@ class TemperatureCollector:
             for idx, entry in enumerate(entries):
                 label = entry.label if entry.label else f"sensor_{idx}"
                 base_name = f"{sensor_key}:{label}"
-                sensor_name = base_name if base_name not in seen_sensors else f"{base_name}#{idx}"
+                sensor_name = base_name
+                suffix = idx
+                while sensor_name in seen_sensors:
+                    sensor_name = f"{base_name}#{suffix}"
+                    suffix += 1
                 seen_sensors.add(sensor_name)
                 component_type = self._classify_component(sensor_key, label)
 

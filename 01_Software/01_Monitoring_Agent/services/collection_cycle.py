@@ -71,13 +71,14 @@ class CollectionCycleService:
             self.hw_power_collector = None
             self.cpu_power_estimator = None
 
-    def execute_cycle(self) -> CollectedSample:
+    def execute_cycle(self, collected_at: Optional[datetime] = None) -> CollectedSample:
         """
         Execute one full telemetry collection cycle.
+        :param collected_at: Optional unified cycle UTC timestamp from orchestrator.
         :return: CollectedSample containing all raw metrics, temperatures, and power readings.
         """
         run_id = str(uuid.uuid4())
-        collected_at = datetime.now(timezone.utc)
+        collected_at = collected_at or datetime.now(timezone.utc)
 
         metrics: List[MetricSample] = []
         temperatures: List[TemperatureSample] = []
@@ -154,15 +155,22 @@ class CollectionCycleService:
             msg = f"Network collection failed: {str(e)}"
             logger.error(msg, exc_info=True)
             collector_errors.append(msg)
-            metrics.append(
+            metrics.extend([
                 MetricSample(
                     metric_code="NET_SENT_BYTES",
                     instance_name="",
                     raw_value=None,
                     collection_status="ERROR",
                     error_detail=msg,
-                )
-            )
+                ),
+                MetricSample(
+                    metric_code="NET_RECV_BYTES",
+                    instance_name="",
+                    raw_value=None,
+                    collection_status="ERROR",
+                    error_detail=msg,
+                ),
+            ])
 
         # 5. Temperature Collection
         try:

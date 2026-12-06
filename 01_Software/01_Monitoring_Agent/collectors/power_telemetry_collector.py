@@ -130,7 +130,7 @@ class IntelRAPLCollector:
             # Counter wrap-around detection
             if delta_joules < 0:
                 max_range = self._read_max_range()
-                if max_range is not None and max_range > 0:
+                if max_range is not None and max_range > 0 and max_range >= old_energy:
                     delta_joules = (max_range - old_energy) + current_energy
                     logger.info("Intel RAPL counter wrap handled using max_energy_range_uj: %.4f J", delta_joules)
                 else:

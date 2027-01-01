@@ -144,7 +144,6 @@ SmartMiniDataCenter/
 │   │   ├── 01_Approved_Schema/              # SCRUM-21 baseline database, 5 core tables, triggers, indexes, and host/metric seeds
 │   │   ├── 02_Sprint_Migrations/            # SCRUM-22 range triggers, SCRUM-23 temperature/power-scope/GPU migrations & rollbacks
 │   │   ├── 03_Validation_Tests/             # Preflight, trigger validation, and post-migration verification SQL scripts
-│   │   ├── 07_Documentation/ERD/            # Database Entity-Relationship Diagram (SmartMiniDataCenter_ERD.png)
 │   │   └── MIGRATION_EXECUTION_ORDER.md     # Exact SQL execution sequence and rollback order
 │   ├── 03_Backend_API/                      # Reserved sub-team directory scaffold for REST API extensions
 │   └── 04_Dashboard/                        # Reserved sub-team directory scaffold for custom web dashboard assets
@@ -156,7 +155,9 @@ SmartMiniDataCenter/
 ├── 06_Deployment/
 │   └── build_usb_bundle.py                  # Reproducible offline USB deployment bundle builder for air-gapped VM 101
 ├── docs/
-│   └── dashboard.png                        # Live Power BI DirectQuery cluster monitoring screenshot
+│   ├── dashboard.png                        # Live Power BI DirectQuery cluster monitoring screenshot
+│   ├── SmartMiniDataCenter_ERD.png          # Post-migration relational database Entity-Relationship Diagram
+│   └── schema.dbml                          # Canonical DBML schema definition (7 tables, 61 columns)
 ├── .gitattributes                           # Line-ending normalization rules
 ├── .gitignore                               # Exclusions for .env secrets, DLQ logs, caches, virtualenvs, and .dacpac builds
 └── pytest.ini                               # Pytest discovery configuration targeting 01_Software/01_Monitoring_Agent/tests
@@ -259,6 +260,6 @@ Real-time cluster telemetry across all 4 monitored nodes (`pve`, `app-server`, `
 ![Smart Mini Data Center Power BI DirectQuery Dashboard](docs/dashboard.png)
 
 ### Relational Database Schema (ERD)
-Core entity-relationship structure of `SmartMiniDataCenter` (see [`05_Documentation/SCRUM-00_Database_Data_Contract.md`](05_Documentation/SCRUM-00_Database_Data_Contract.md) for post-migration column definitions and constraints):
+Post-migration entity-relationship schema of `SmartMiniDataCenter` across all 7 tables and 61 columns defined in [`01_Software/02_Database/`](01_Software/02_Database/) (see [`docs/schema.dbml`](docs/schema.dbml) and [`05_Documentation/SCRUM-00_Database_Data_Contract.md`](05_Documentation/SCRUM-00_Database_Data_Contract.md) for constraints and triggers):
 
-![SmartMiniDataCenter Database ERD](01_Software/02_Database/07_Documentation/ERD/SmartMiniDataCenter_ERD.png)
+![SmartMiniDataCenter Database ERD](docs/SmartMiniDataCenter_ERD.png)

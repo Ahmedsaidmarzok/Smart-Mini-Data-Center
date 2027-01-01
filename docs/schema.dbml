@@ -1,0 +1,177 @@
+// Smart Mini Data Center — Canonical Post-Migration Relational Schema
+// Engine: Microsoft SQL Server 2019+ (Database: SmartMiniDataCenter)
+// Authoritative Sources:
+//   1. 01_Approved_Schema/SCRUM-21_Initial_Database.sql
+//   2. 02_Sprint_Migrations/SCRUM-22_Metric_Validation.sql
+//   3. 02_Sprint_Migrations/SCRUM-23_Temperature_Reading_Migration.sql
+//   4. 02_Sprint_Migrations/SCRUM-23_PowerReading_Scope_And_Semantics_Migration.sql
+//   5. 02_Sprint_Migrations/SCRUM-23_GPU_MetricDefinition_Seed.sql
+
+Project SmartMiniDataCenter {
+  database_type: 'MSSQL'
+  Note: 'Smart Mini Data Center post-migration telemetry, power modeling, and schema provenance model (7 tables, 61 columns).'
+}
+
+// =============================================================================
+// Table Groups
+// =============================================================================
+
+TableGroup Core_Inventory {
+  Host
+  MetricDefinition
+}
+
+TableGroup Live_Telemetry {
+  CollectionCycle
+  Measurement
+  PowerReading
+  TemperatureReading
+}
+
+TableGroup Audit_Metadata {
+  SchemaMigrationProvenance
+}
+
+// =============================================================================
+// 1. Core Inventory (#2563EB)
+// =============================================================================
+
+Table Host [headercolor: #2563EB] {
+  HostId int [pk, increment, not null]
+  HostName nvarchar(128) [not null, unique, note: 'UQ_Host_HostName']
+  HostType varchar(16) [not null, note: "CK_Host_HostType: IN ('Physical', 'VM')"]
+  ParentHostId int [null, note: 'CK_Host_Parent: NULL for Physical; Physical HostId required for VM']
+  OperatingSystem nvarchar(128) [null]
+  CPUModel nvarchar(128) [null]
+  CPUCoreCount int [null, note: 'CK_Host_CPUCoreCount: NULL OR > 0']
+  TotalRAMGB decimal(12,3) [null, note: 'CK_Host_TotalRAMGB: NULL OR > 0']
+  IPAddress varchar(45) [null]
+  IsActive bit [not null, default: 1]
+  CreatedAtUtc datetime2(3) [not null, default: `SYSUTCDATETIME()`]
+
+  indexes {
+    (ParentHostId) [name: 'IX_Host_Parent']
+  }
+
+  Note: 'Monitored Proxmox physical hypervisor node (pve) and Ubuntu guest VMs (Monitor-server, app-server, db-server).'
+}
+
+Table MetricDefinition [headercolor: #2563EB] {
+  MetricId int [pk, increment, not null]
+  MetricCode varchar(64) [not null, unique, note: 'UQ_MetricDefinition_MetricCode']
+  DisplayName nvarchar(128) [not null]
+  Category varchar(40) [not null, note: 'CPU, RAM, DISK, NETWORK, GPU']
+  Unit varchar(32) [not null]
+  ValueType varchar(24) [not null, note: "CK_MetricDefinition_ValueType: IN ('DECIMAL', 'COUNTER')"]
+  MinValid decimal(20,4) [null, note: 'CK_MetricDefinition_Range: MinValid <= MaxValid']
+  MaxValid decimal(20,4) [null, note: 'Protected by TR_MetricDefinition_ProtectRangeChange']
+  Source varchar(64) [null]
+  IsActive bit [not null, default: 1]
+
+  Note: 'Authoritative metric catalog defining subsystem measurement units, types, and validation bounds.'
+}
+
+// =============================================================================
+// 2. Live Telemetry (#059669)
+// =============================================================================
+
+Table CollectionCycle [headercolor: #059669] {
+  CycleId bigint [pk, increment, not null]
+  HostId int [not null]
+  CollectedAtUtc datetime2(3) [not null]
+  IntervalSeconds int [not null, default: 5, note: 'CK_CollectionCycle_IntervalSeconds: = 5']
+  Status varchar(16) [not null, note: "CK_CollectionCycle_Status: IN ('OK', 'PARTIAL', 'ERROR')"]
+  AgentVersion varchar(40) [null]
+  ErrorMessage nvarchar(1000) [null]
+  InsertedAtUtc datetime2(3) [not null, default: `SYSUTCDATETIME()`]
+
+  indexes {
+    (HostId, CollectedAtUtc) [unique, name: 'UQ_CollectionCycle_HostTime']
+    (CycleId, HostId) [unique, name: 'UQ_CollectionCycle_CycleHost']
+    (CollectedAtUtc, HostId) [name: 'IX_CollectionCycle_Recent']
+  }
+
+  Note: 'Represents one 5-second monitoring polling cycle for a single active host.'
+}
+
+Table Measurement [headercolor: #059669] {
+  MeasurementId bigint [pk, increment, not null]
+  CycleId bigint [not null]
+  MetricId int [not null]
+  InstanceName nvarchar(128) [not null, default: '', note: 'Mount point, NIC name, or empty string for host-wide metrics']
+  MetricValue decimal(20,4) [null, note: 'CK_Measurement_ValueQuality: NOT NULL iff Quality = OK; range checked by TR_Measurement_ValidateMetricRange']
+  Quality varchar(16) [not null, note: "CK_Measurement_Quality: IN ('OK', 'MISSING', 'INVALID')"]
+
+  indexes {
+    (CycleId, MetricId, InstanceName) [unique, name: 'UQ_Measurement_CycleMetricInstance']
+    (MetricId, CycleId) [name: 'IX_Measurement_Metric']
+  }
+
+  Note: 'Stores subsystem utilization and cumulative counter readings per collection cycle.'
+}
+
+Table PowerReading [headercolor: #059669] {
+  PowerReadingId bigint [pk, increment, not null]
+  CycleId bigint [not null]
+  HostId int [not null, note: 'Enforced as Physical host by TR_PowerReading_PhysicalOnly']
+  HostType varchar(16) [not null, default: 'Physical', note: "CK_PowerReading_HostType: = 'Physical'"]
+  PowerScope varchar(32) [not null, note: 'CPU_PACKAGE, GPU, CPU_ESTIMATED, TOTAL_ESTIMATED']
+  TelemetrySource varchar(32) [not null, note: 'HARDWARE_SENSOR, MODEL_ESTIMATE (CK_PowerReading_ScopeSourceMatrix)']
+  CalculationMethod varchar(64) [not null, note: 'e.g., CPU_LINEAR_MODEL_V1, INTEL_RAPL_POWERCAP, NVIDIA_NVML_DIRECT']
+  ModelVersion varchar(40) [null, note: 'NULL for direct HARDWARE_SENSOR readings']
+  ModelParameters nvarchar(1000) [null, note: 'Serialized JSON model parameters']
+  PowerWatts decimal(16,4) [null, note: 'CK_PowerReading_Values: >= 0 iff Quality = OK']
+  EnergyWh decimal(18,8) [null, note: 'CK_PowerReading_Values: >= 0 iff Quality = OK']
+  IntervalSeconds int [not null, default: 5, note: 'CK_PowerReading_IntervalSeconds: = 5']
+  ActualDurationSeconds decimal(7,4) [null, note: 'Actual monotonic elapsed time (> 0 when present)']
+  Quality varchar(16) [not null, note: "CK_PowerReading_Quality: IN ('OK', 'MISSING', 'INVALID')"]
+
+  indexes {
+    (CycleId, PowerScope) [unique, name: 'UQ_PowerReading_CycleScope']
+    (HostId, CycleId) [name: 'IX_PowerReading_HostCycle']
+  }
+
+  Note: 'Physical-host-only power and energy telemetry partitioned by PowerScope.'
+}
+
+Table TemperatureReading [headercolor: #059669] {
+  TemperatureReadingId bigint [pk, increment, not null]
+  CycleId bigint [not null]
+  SensorName nvarchar(128) [not null]
+  ComponentType varchar(20) [not null, note: "CK_TemperatureReading_ComponentType: IN ('CPU', 'GPU', 'DISK', 'MOTHERBOARD', 'OTHER')"]
+  TemperatureC decimal(6,2) [null, note: 'CK_TemperatureReading_Value: NOT NULL iff Quality = OK']
+  Quality varchar(20) [not null, note: "CK_TemperatureReading_Quality: IN ('OK', 'MISSING', 'INVALID', 'UNSUPPORTED')"]
+
+  indexes {
+    (CycleId, SensorName) [unique, name: 'UQ_TemperatureReading_Cycle_Sensor']
+  }
+
+  Note: 'Component thermal sensor telemetry per collection cycle.'
+}
+
+// =============================================================================
+// 3. Audit & Metadata (#64748B)
+// =============================================================================
+
+Table SchemaMigrationProvenance [headercolor: #64748B] {
+  ProvenanceId int [pk, increment, not null]
+  MigrationId varchar(100) [not null]
+  TableName varchar(128) [not null]
+  RecordKeyId int [not null, note: 'Primary key value of the seeded catalog row (e.g., MetricDefinition.MetricId)']
+  KeyColumn varchar(64) [not null]
+  SeededAtUtc datetime2(3) [not null, default: `SYSUTCDATETIME()`]
+
+  Note: 'Tracks migration-seeded catalog records to guard safe, non-destructive rollbacks.'
+}
+
+// =============================================================================
+// Foreign Key Relationships
+// =============================================================================
+
+Ref FK_Host_ParentHost: Host.ParentHostId > Host.HostId
+Ref FK_CollectionCycle_Host: CollectionCycle.HostId > Host.HostId
+Ref FK_Measurement_CollectionCycle: Measurement.CycleId > CollectionCycle.CycleId
+Ref FK_Measurement_MetricDefinition: Measurement.MetricId > MetricDefinition.MetricId
+Ref FK_PowerReading_Host: PowerReading.HostId > Host.HostId
+Ref FK_PowerReading_CycleHost: PowerReading.(CycleId, HostId) > CollectionCycle.(CycleId, HostId)
+Ref FK_TemperatureReading_CollectionCycle: TemperatureReading.CycleId > CollectionCycle.CycleId

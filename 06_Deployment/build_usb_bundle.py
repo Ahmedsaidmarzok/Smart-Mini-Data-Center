@@ -77,7 +77,7 @@ def build_usb_bundle() -> Path:
     (USB_ROOT / "README_USB_PACKAGE.md").write_text(
         "# Smart Mini Data Center — Offline USB Deployment Bundle (`app-server` / VM 101)\n\n"
         "Target Environment:\n"
-        "- `app-server` (VM 101, `192.168.10.101`) — Ubuntu Server `26.04.1 LTS` (offline), Python `3.14.4`, user `marzouq_shebl_67`.\n"
+        "- `app-server` (VM 101, `192.168.10.101`) — Ubuntu Server `26.04.1 LTS` (offline), Python `3.14.4`, user `<linux-user>`.\n"
         "- `db-server` (VM 102, `192.168.10.104:1433`) — SQL Server database `SmartMiniDataCenter`.\n"
         "- `pve` (`192.168.10.250:8006`) — Proxmox VE `9.2.2`.\n\n"
         "Contents:\n"

@@ -1,6 +1,6 @@
 # Smart Mini Data Center — Offline Deployment Guide (`app-server` / VM 101)
 
-This guide covers deploying and operating the **Smart Mini Data Center Monitoring Agent** on **`app-server` (VM 101 — `192.168.10.101`)**, running **Ubuntu Server `26.04.1 LTS` (100% offline)** with **Python `3.14.4`** under Linux user **`marzouq_shebl_67`**.
+This guide covers deploying and operating the **Smart Mini Data Center Monitoring Agent** on **`app-server` (VM 101 — `192.168.10.101`)**, running **Ubuntu Server `26.04.1 LTS` (100% offline)** with **Python `3.14.4`** under Linux user **`<linux-user>`**.
 
 ---
 
@@ -10,7 +10,7 @@ This guide covers deploying and operating the **Smart Mini Data Center Monitorin
 |---|---|---|---|---|---|
 | Proxmox VE `9.2.2` Node | `192.168.10.250:8006` | `pve` | `Physical` | Proxmox REST API (`/api2/json`) + Python Linear Power Estimation | Self-signed TLS (`PROXMOX_VERIFY_SSL=false`); software-estimated power (`CPU_LINEAR_MODEL_V1`) |
 | VM 100 — Monitor Server | `<ADD_IF_NEEDED>` | `Monitor-server` | `VM` | Proxmox REST API (optional QEMU Guest Agent FS) | Ubuntu Desktop; zero `PowerReading` rows |
-| VM 101 — Application Server | `192.168.10.101` | `app-server` | `VM` | Local `psutil` (`7.1.0`) + Proxmox API check (merged into 1 cycle) | Ubuntu Server `26.04.1 LTS` (offline), Python `3.14.4`, user `marzouq_shebl_67` |
+| VM 101 — Application Server | `192.168.10.101` | `app-server` | `VM` | Local `psutil` (`7.1.0`) + Proxmox API check (merged into 1 cycle) | Ubuntu Server `26.04.1 LTS` (offline), Python `3.14.4`, user `<linux-user>` |
 | VM 102 — Database Server | `192.168.10.104:1433` | `db-server` | `VM` | Proxmox REST API (optional QEMU Guest Agent FS) | Hosts SQL Server database `SmartMiniDataCenter` |
 
 > [!IMPORTANT]
@@ -71,7 +71,7 @@ sudo ufw allow from 192.168.10.101 to any port 1433 proto tcp
 
 ## 4. Step 3 — Verify Offline Runtime on `app-server` (`192.168.10.101`)
 
-Log in as `marzouq_shebl_67` on `app-server` and confirm the pre-installed environment without network access:
+Log in as `<linux-user>` on `app-server` and confirm the pre-installed environment without network access:
 
 ```bash
 hostname
@@ -96,7 +96,7 @@ python3 -c "import pyodbc, psutil, requests, dotenv; print('pyodbc:', pyodbc.ver
 ```bash
 sudo mkdir -p /opt/smart-mini-datacenter/agent
 sudo cp -r /mnt/usb/SmartMiniDataCenter_Agent_USB/01_Monitoring_Agent/. /opt/smart-mini-datacenter/agent/
-sudo chown -R marzouq_shebl_67:marzouq_shebl_67 /opt/smart-mini-datacenter
+sudo chown -R <linux-user>:<linux-user> /opt/smart-mini-datacenter
 cd /opt/smart-mini-datacenter/agent
 ```
 
@@ -212,7 +212,7 @@ ORDER BY p.PowerReadingId DESC;
 
 ---
 
-## 8. Step 7 — Install & Enable `systemd` Service (`marzouq_shebl_67`)
+## 8. Step 7 — Install & Enable `systemd` Service (`<linux-user>`)
 
 Create `/etc/systemd/system/smdc-agent.service`:
 
@@ -224,8 +224,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=marzouq_shebl_67
-Group=marzouq_shebl_67
+User=<linux-user>
+Group=<linux-user>
 WorkingDirectory=/opt/smart-mini-datacenter/agent
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/smart-mini-datacenter/agent/.venv/bin/python /opt/smart-mini-datacenter/agent/main.py --env-file /opt/smart-mini-datacenter/agent/.env

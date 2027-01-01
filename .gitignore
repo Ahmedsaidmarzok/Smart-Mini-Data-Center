@@ -1,9 +1,13 @@
 # Python
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
 venv/
 .venv/
 env/
@@ -14,6 +18,8 @@ env/
 !.env.example
 *.pem
 *.key
+*.pfx
+*.p12
 secrets/
 credentials/
 
@@ -33,22 +39,30 @@ dlq/
 Thumbs.db
 desktop.ini
 
-# Temporary files
+# Temporary & lock files
 *.tmp
 *.bak
 *.swp
+~$*
 
 # Build artifacts
 build/
 dist/
 *.egg-info/
 
-# Visual Studio / Node / Local databases
+# Visual Studio / SQL Server / Node / Local databases
 .vs/
 node_modules/
 *.sqlite
+*.sqlite3
 *.db
 *.slnx
+*.dacpac
+*.bacpac
+*.mdf
+*.ldf
+*.ndf
 
 # Generated deployment bundles (rebuilt via 06_Deployment/build_usb_bundle.py)
 06_Deployment/SmartMiniDataCenter_Agent_USB/
+06_Deployment/agent.zip
